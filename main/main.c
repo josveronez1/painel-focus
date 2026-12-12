@@ -14,6 +14,10 @@
 
 #include "lcd.h"
 #include "touch.h"
+#include "bt_spp.h"
+#include "telemetry.h"
+#include "ui_settings.h"
+#include <nvs_flash.h>
 
 static const char *TAG = "painel";
 
@@ -57,8 +61,10 @@ static lv_obj_t *bar_rpm;
 static lv_obj_t *lbl_rpm;
 static lv_obj_t *bar_temp;
 static lv_obj_t *lbl_temp;
-static lv_obj_t *bar_fuel;
-static lv_obj_t *lbl_fuel;
+static lv_obj_t *bar_oil;
+static lv_obj_t *lbl_oil;
+static lv_obj_t *lbl_settings_icon;
+static lv_obj_t *lbl_title;
 static lv_obj_t *lbl_batt;
 static lv_obj_t *lbl_trip;
 
@@ -86,7 +92,8 @@ static lv_obj_t *make_panel(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, i
     lv_obj_set_style_bg_color(p, COLOR_PANEL, 0);
     lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(p, 8, 0);
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scrollable(p, false);
+    lv_obj_set_clickable(p, false);
     return p;
 }
 
@@ -128,6 +135,11 @@ static void make_gauge_row(lv_obj_t *parent, int32_t y, const char *name,
     *bar = make_bar(parent, 8, y + 17, 110, 6, min, max, color);
 }
 
+static void on_settings_button(lv_event_t *e)
+{
+    ui_settings_open();
+}
+
 /* ---------- Montagem da tela (320 x 240, paisagem) ---------- */
 static esp_err_t app_lvgl_main(void)
 {
@@ -135,18 +147,19 @@ static esp_err_t app_lvgl_main(void)
 
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, COLOR_BG, 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(scr, false);
 
     /* ===== Painel esquerdo: carro + indicadores secundários ===== */
     lv_obj_t *left = make_panel(scr, 4, 4, 126, 232);
 
-    lv_obj_t *title = make_label(left, FONT_SMALL, COLOR_MUTED, "FORD FOCUS");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 6);
+    /* "FORD FOCUS", ou "DEMO" quando os dados são fictícios */
+    lbl_title = make_label(left, FONT_SMALL, COLOR_MUTED, "FORD FOCUS");
+    lv_obj_set_pos(lbl_title, 8, 7);
 
     draw_car(left, 3, 26);
 
     make_gauge_row(left, 86,  "TEMP",  &lbl_temp, &bar_temp, 40, 130, COLOR_GOOD);
-    make_gauge_row(left, 124, "COMB.", &lbl_fuel, &bar_fuel, 0, 100, COLOR_ACCENT);
+    make_gauge_row(left, 124, "OLEO",  &lbl_oil,  &bar_oil,  40, 150, COLOR_ACCENT);
 
     lv_obj_t *n_batt = make_label(left, FONT_SMALL, COLOR_MUTED, LV_SYMBOL_BATTERY_FULL "  BAT");
     lv_obj_set_pos(n_batt, 8, 166);
@@ -169,7 +182,7 @@ static esp_err_t app_lvgl_main(void)
     lv_arc_set_range(arc_speed, 0, SPEED_MAX);
     lv_arc_set_value(arc_speed, 0);
     lv_obj_remove_style(arc_speed, NULL, LV_PART_KNOB);
-    lv_obj_remove_flag(arc_speed, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(arc_speed, false);
     lv_obj_set_style_arc_width(arc_speed, 12, LV_PART_MAIN);
     lv_obj_set_style_arc_color(arc_speed, COLOR_TRACK, LV_PART_MAIN);
     lv_obj_set_style_arc_width(arc_speed, 12, LV_PART_INDICATOR);
@@ -180,6 +193,18 @@ static esp_err_t app_lvgl_main(void)
 
     lv_obj_t *unit = make_label(arc_speed, FONT_SMALL, COLOR_MUTED, "km/h");
     lv_obj_align(unit, LV_ALIGN_CENTER, 0, 24);
+
+    /* Engrenagem no canto superior direito: abre as configurações (modo + Bluetooth).
+     * A cor do ícone mostra o estado da conexão. */
+    lv_obj_t *btn_cfg = lv_button_create(right);
+    lv_obj_set_size(btn_cfg, 30, 26);
+    lv_obj_align(btn_cfg, LV_ALIGN_TOP_RIGHT, -3, 3);
+    lv_obj_set_style_bg_color(btn_cfg, COLOR_TRACK, 0);
+    lv_obj_set_style_shadow_width(btn_cfg, 0, 0);
+    lv_obj_set_ext_click_area(btn_cfg, 10);
+    lv_obj_add_event_cb(btn_cfg, on_settings_button, LV_EVENT_CLICKED, NULL);
+    lbl_settings_icon = make_label(btn_cfg, &lv_font_montserrat_14, COLOR_MUTED, LV_SYMBOL_SETTINGS);
+    lv_obj_center(lbl_settings_icon);
 
     /* Marcha, na abertura inferior do arco */
     lbl_gear = make_label(right, FONT_MED, COLOR_WARN, "N");
@@ -213,28 +238,59 @@ static esp_err_t app_lvgl_main(void)
         lv_obj_set_pos(t, tx, 208);
     }
 
+    ui_settings_create(scr);
+
     lvgl_port_unlock();
 
     return ESP_OK;
 }
 
 /* ---------- Atualização dos valores ---------- */
-static void dashboard_update(int speed, int rpm, int gear, int temp_c, int fuel_pct,
-                             int batt_dv, int trip_hm)
+
+/* Sem dados novos por mais que isso, o painel mostra "--" */
+#define DATA_TIMEOUT_MS   3000
+
+static void set_bar_and_label(lv_obj_t *bar, lv_obj_t *lbl, float v, const char *fmt)
+{
+    if (isnan(v)) {
+        lv_bar_set_value(bar, lv_bar_get_min_value(bar), LV_ANIM_OFF);
+        lv_label_set_text(lbl, "--");
+    } else {
+        lv_bar_set_value(bar, (int32_t)lroundf(v), LV_ANIM_OFF);
+        lv_label_set_text_fmt(lbl, fmt, (int)lroundf(v));
+    }
+}
+
+static void dashboard_update(const telemetry_t *d, bool live, float trip_km)
 {
     static lv_color_t last_rpm_color;
     static bool first = true;
 
-    lv_arc_set_value(arc_speed, speed);
-    lv_label_set_text_fmt(lbl_speed, "%d", speed);
+    float speed = live ? d->speed_kmh : NAN;
+    float rpm   = live ? d->rpm       : NAN;
 
-    if (gear <= 0) lv_label_set_text(lbl_gear, "N");
-    else           lv_label_set_text_fmt(lbl_gear, "%d", gear);
+    if (isnan(speed)) {
+        lv_arc_set_value(arc_speed, 0);
+        lv_label_set_text(lbl_speed, "--");
+    } else {
+        lv_arc_set_value(arc_speed, (int32_t)lroundf(speed));
+        lv_label_set_text_fmt(lbl_speed, "%d", (int)lroundf(speed));
+    }
 
-    lv_bar_set_value(bar_rpm, rpm, LV_ANIM_OFF);
-    lv_label_set_text_fmt(lbl_rpm, "%d", rpm);
+    if (!live || d->gear < 0) lv_label_set_text(lbl_gear, "-");
+    else if (d->gear == 0)    lv_label_set_text(lbl_gear, "N");
+    else                      lv_label_set_text_fmt(lbl_gear, "%d", d->gear);
 
-    lv_color_t c = rpm >= RPM_REDLINE ? COLOR_DANGER : (rpm >= 4500 ? COLOR_WARN : COLOR_GOOD);
+    if (isnan(rpm)) {
+        lv_bar_set_value(bar_rpm, 0, LV_ANIM_OFF);
+        lv_label_set_text(lbl_rpm, "--");
+    } else {
+        lv_bar_set_value(bar_rpm, (int32_t)lroundf(rpm), LV_ANIM_OFF);
+        lv_label_set_text_fmt(lbl_rpm, "%d", (int)lroundf(rpm));
+    }
+
+    int32_t r = isnan(rpm) ? 0 : (int32_t)rpm;
+    lv_color_t c = r >= RPM_REDLINE ? COLOR_DANGER : (r >= 4500 ? COLOR_WARN : COLOR_GOOD);
     if (first || !lv_color_eq(c, last_rpm_color))
     {
         lv_obj_set_style_bg_color(bar_rpm, c, LV_PART_INDICATOR);
@@ -242,19 +298,39 @@ static void dashboard_update(int speed, int rpm, int gear, int temp_c, int fuel_
         first = false;
     }
 
-    lv_bar_set_value(bar_temp, temp_c, LV_ANIM_OFF);
-    lv_label_set_text_fmt(lbl_temp, "%d" "\xC2\xB0" "C", temp_c);   /* °C */
+    set_bar_and_label(bar_temp, lbl_temp, live ? d->coolant_c : NAN, "%d" "\xC2\xB0" "C");   /* °C */
+    set_bar_and_label(bar_oil,  lbl_oil,  live ? d->oil_c     : NAN, "%d" "\xC2\xB0" "C");
 
-    lv_bar_set_value(bar_fuel, fuel_pct, LV_ANIM_OFF);
-    lv_label_set_text_fmt(lbl_fuel, "%d%%", fuel_pct);
-    lv_obj_set_style_bg_color(bar_fuel, fuel_pct <= 15 ? COLOR_DANGER : COLOR_ACCENT, LV_PART_INDICATOR);
+    if (!live || isnan(d->battery_v)) {
+        lv_label_set_text(lbl_batt, "--");
+    } else {
+        int dv = (int)lroundf(d->battery_v * 10.0f);
+        lv_label_set_text_fmt(lbl_batt, "%d.%d V", dv / 10, dv % 10);
+    }
 
-    lv_label_set_text_fmt(lbl_batt, "%d.%d V", batt_dv / 10, batt_dv % 10);
-    lv_label_set_text_fmt(lbl_trip, "%d.%d km", trip_hm / 10, trip_hm % 10);
+    int hm = (int)(trip_km * 10.0f);
+    lv_label_set_text_fmt(lbl_trip, "%d.%d km", hm / 10, hm % 10);
 }
 
-/* Relação aproximada rpm / (km/h) por marcha, só para a simulação */
-static const float gear_ratio[] = { 0, 125.0f, 67.0f, 43.0f, 31.0f, 25.0f };
+/* Cor da engrenagem: cinza = desconectado (ou demo), azul = procurando/conectando,
+ * laranja = conectado sem dados, verde = recebendo dados */
+static void update_status(data_mode_t mode, bt_spp_state_t state, bool live)
+{
+    static data_mode_t shown = DATA_MODE_COUNT;
+    if (mode != shown) {
+        shown = mode;
+        bool demo = mode == DATA_MODE_DEMO;
+        lv_label_set_text(lbl_title, demo ? "DEMO" : "FORD FOCUS");
+        lv_obj_set_style_text_color(lbl_title, demo ? COLOR_WARN : COLOR_MUTED, 0);
+    }
+
+    lv_color_t c = COLOR_MUTED;
+    if (mode != DATA_MODE_DEMO) {
+        if (state == BT_SPP_SCANNING || state == BT_SPP_CONNECTING) c = COLOR_ACCENT;
+        else if (state == BT_SPP_CONNECTED) c = live ? COLOR_GOOD : COLOR_WARN;
+    }
+    lv_obj_set_style_text_color(lbl_settings_icon, c, 0);
+}
 
 void app_main(void)
 {
@@ -281,41 +357,49 @@ void app_main(void)
 
     ESP_ERROR_CHECK(lcd_display_brightness_set(75));
     ESP_ERROR_CHECK(lcd_display_rotate(lvgl_display, LV_DISPLAY_ROTATION_90));
+
+    /* NVS: guarda o modo escolhido e os dados de pareamento do Bluetooth */
+    esp_err_t nvs_ret = nvs_flash_init();
+    if (nvs_ret == ESP_ERR_NVS_NO_FREE_PAGES || nvs_ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_ret);
+
+    ESP_ERROR_CHECK(telemetry_init());
+    ESP_ERROR_CHECK(bt_spp_init(telemetry_feed));
+    ESP_LOGI(TAG, "heap livre depois do Bluetooth: %u bytes", (unsigned)esp_get_free_heap_size());
+
     ESP_ERROR_CHECK(app_lvgl_main());
 
-    /* ---- Dados simulados: troque por leituras reais (OBD-II/CAN, sensores) ---- */
-    float t = 0;
     float trip_km = 0;
-    float fuel = 68.0f;
+    uint32_t last_ms = telemetry_now_ms();
+    data_mode_t last_mode = telemetry_get_mode();
 
     while (1)
     {
-        t += 0.1f;
+        telemetry_t d;
+        bt_spp_status_t st;
+        telemetry_get(&d);
+        bt_spp_get_status(&st);
 
-        int speed = (int)(65.0f - 60.0f * cosf(t * 0.15f));   /* 5..125 km/h */
-
-        /* Maior marcha que mantém o motor acima de ~1500 rpm */
-        int gear = 1;
-        for (int g = 5; g >= 1; g--)
-        {
-            if (speed * gear_ratio[g] >= 1500.0f) { gear = g; break; }
+        data_mode_t mode = telemetry_get_mode();
+        if (mode != last_mode) {   /* trocou a fonte dos dados: zera o hodômetro parcial */
+            trip_km = 0;
+            last_mode = mode;
         }
-        int rpm = (int)(speed * gear_ratio[gear]);
-        if (rpm < 800) rpm = 800;
-        if (rpm > RPM_MAX) rpm = RPM_MAX;
 
-        int temp = 70 + (int)(t * 0.5f);
-        if (temp > 92) temp = 92;
+        uint32_t now = telemetry_now_ms();
+        bool live = d.updated_ms != 0 && (now - d.updated_ms) < DATA_TIMEOUT_MS;
 
-        trip_km += speed / 3600.0f * 0.1f;   /* 100 ms por iteração */
-        fuel -= 0.002f;
-        if (fuel < 5) fuel = 68.0f;
-
-        int batt_dv = (rpm > 1000) ? 141 : 126;
+        /* Hodômetro parcial: integra a velocidade recebida */
+        if (live && !isnan(d.speed_kmh)) trip_km += d.speed_kmh * (now - last_ms) / 3600000.0f;
+        last_ms = now;
 
         if (lvgl_port_lock(0))
         {
-            dashboard_update(speed, rpm, gear, temp, (int)fuel, batt_dv, (int)(trip_km * 10));
+            dashboard_update(&d, live, trip_km);
+            update_status(mode, st.state, live);
             lvgl_port_unlock();
         }
 
