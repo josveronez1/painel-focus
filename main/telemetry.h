@@ -36,6 +36,21 @@ typedef struct {
     float battery_v;
     int   gear;         /* -1 = desconhecida, 0 = N, 1..n = marcha */
 
+    /* Telas secundárias (NAN = sem valor; nem todo carro / fonte informa tudo) */
+    float map_kpa;      /* pressão absoluta no coletor de admissão */
+    float baro_kpa;     /* pressão atmosférica */
+    float turbo_kpa;    /* pressão do turbo antes da borboleta, absoluta (só CSV) */
+    float intake_c;     /* temperatura do ar na admissão */
+    float maf_gs;       /* fluxo de ar (g/s) */
+    float throttle_pct; /* abertura da borboleta */
+    float pedal_pct;    /* posição do acelerador */
+    float load_pct;     /* carga calculada do motor (só ELM327) */
+    float ambient_c;    /* temperatura externa */
+    float o2_mv;        /* sonda lambda antes do catalisador (mV) */
+    float oil_bar;      /* pressão do óleo (só CSV: OBD-II padrão não tem) */
+    float advance_deg;  /* avanço de ignição */
+    int   dtc_count;    /* códigos de falha guardados, -1 = desconhecido */
+
     uint32_t updated_ms;    /* instante (ms desde o boot) do último dado válido, 0 = nunca */
     uint32_t lines_ok;      /* CSV: linhas aproveitadas; ELM327: rodadas de leitura */
     uint32_t lines_bad;     /* CSV: linhas ignoradas;    ELM327: comandos sem resposta */

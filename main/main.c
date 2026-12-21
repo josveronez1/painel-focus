@@ -1,3 +1,4 @@
+#include <string.h>
 #include <stdio.h>
 #include <math.h>
 
@@ -17,37 +18,11 @@
 #include "bt_spp.h"
 #include "telemetry.h"
 #include "ui_settings.h"
+#include "ui_common.h"
+#include "ui_pages.h"
 #include <nvs_flash.h>
 
 static const char *TAG = "painel";
-
-/* ---------- Fontes (cai para a Montserrat 14 se a fonte não estiver habilitada) ---------- */
-#if LV_FONT_MONTSERRAT_40
-#define FONT_BIG   (&lv_font_montserrat_40)
-#else
-#define FONT_BIG   (&lv_font_montserrat_14)
-#endif
-#if LV_FONT_MONTSERRAT_20
-#define FONT_MED   (&lv_font_montserrat_20)
-#else
-#define FONT_MED   (&lv_font_montserrat_14)
-#endif
-#if LV_FONT_MONTSERRAT_12
-#define FONT_SMALL (&lv_font_montserrat_12)
-#else
-#define FONT_SMALL (&lv_font_montserrat_14)
-#endif
-
-/* ---------- Cores ---------- */
-#define COLOR_BG        lv_color_hex(0x000000)
-#define COLOR_PANEL     lv_color_hex(0x12161c)
-#define COLOR_TEXT      lv_color_hex(0xe6e9ef)
-#define COLOR_MUTED     lv_color_hex(0x7d8590)
-#define COLOR_TRACK     lv_color_hex(0x2a3038)
-#define COLOR_ACCENT    lv_color_hex(0x00b4ff)
-#define COLOR_GOOD      lv_color_hex(0x2ecc71)
-#define COLOR_WARN      lv_color_hex(0xf39c12)
-#define COLOR_DANGER    lv_color_hex(0xe74c3c)
 
 #define SPEED_MAX       200
 #define RPM_MAX         7000
@@ -68,59 +43,21 @@ static lv_obj_t *lbl_title;
 static lv_obj_t *lbl_batt;
 static lv_obj_t *lbl_trip;
 
-/* ---------- Imagem do carro ----------
- * img_focus.c: bitmap A8 (só transparência) de 120 x 52 px, gerado a partir do SVG
- * "Ford Focus RS" de Stuart O'Neil (Noun Project). Como é A8, a cor vem do recolor. */
-LV_IMAGE_DECLARE(img_focus);
+/* ---------- Logo ----------
+ * img_logo.c: bitmap A8 (só transparência) de 60 x 60 px, gerado a partir do logo
+ * "Camel Garage". Como é A8, a cor vem do recolor. */
+LV_IMAGE_DECLARE(img_logo);
 
-static void draw_car(lv_obj_t *parent, int32_t x, int32_t y)
+static void draw_logo(lv_obj_t *parent, int32_t y)
 {
-    lv_obj_t *car = lv_image_create(parent);
-    lv_image_set_src(car, &img_focus);
-    lv_obj_set_pos(car, x, y);
-    lv_obj_set_style_image_recolor(car, COLOR_TEXT, 0);
-    lv_obj_set_style_image_recolor_opa(car, LV_OPA_COVER, 0);
+    lv_obj_t *logo = lv_image_create(parent);
+    lv_image_set_src(logo, &img_logo);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_style_image_recolor(logo, COLOR_TEXT, 0);
+    lv_obj_set_style_image_recolor_opa(logo, LV_OPA_COVER, 0);
 }
 
 /* ---------- Helpers de layout ---------- */
-static lv_obj_t *make_panel(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h)
-{
-    lv_obj_t *p = lv_obj_create(parent);
-    lv_obj_remove_style_all(p);
-    lv_obj_set_pos(p, x, y);
-    lv_obj_set_size(p, w, h);
-    lv_obj_set_style_bg_color(p, COLOR_PANEL, 0);
-    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(p, 8, 0);
-    lv_obj_set_scrollable(p, false);
-    lv_obj_set_clickable(p, false);
-    return p;
-}
-
-static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *txt)
-{
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, color, 0);
-    lv_label_set_text(l, txt);
-    return l;
-}
-
-static lv_obj_t *make_bar(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h,
-                          int32_t min, int32_t max, lv_color_t color)
-{
-    lv_obj_t *b = lv_bar_create(parent);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, h);
-    lv_bar_set_range(b, min, max);
-    lv_obj_set_style_bg_color(b, COLOR_TRACK, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(b, h / 2, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(b, color, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(b, h / 2, LV_PART_INDICATOR);
-    return b;
-}
-
 /* Linha "NOME ........ valor" + barra embaixo, no painel da esquerda */
 static void make_gauge_row(lv_obj_t *parent, int32_t y, const char *name,
                            lv_obj_t **value_lbl, lv_obj_t **bar,
@@ -149,14 +86,17 @@ static esp_err_t app_lvgl_main(void)
     lv_obj_set_style_bg_color(scr, COLOR_BG, 0);
     lv_obj_set_scrollable(scr, false);
 
-    /* ===== Painel esquerdo: carro + indicadores secundários ===== */
-    lv_obj_t *left = make_panel(scr, 4, 4, 126, 232);
+    /* Páginas que trocam arrastando para o lado; o painel principal é a primeira */
+    lv_obj_t *page = ui_pages_create(scr);
 
-    /* "FORD FOCUS", ou "DEMO" quando os dados são fictícios */
-    lbl_title = make_label(left, FONT_SMALL, COLOR_MUTED, "FORD FOCUS");
+    /* ===== Painel esquerdo: logo + indicadores secundários ===== */
+    lv_obj_t *left = make_panel(page, 4, 4, 126, 232);
+
+    /* "CAMEL GARAGE", ou "DEMO" quando os dados são fictícios */
+    lbl_title = make_label(left, FONT_SMALL, COLOR_MUTED, "CAMEL GARAGE");
     lv_obj_set_pos(lbl_title, 8, 7);
 
-    draw_car(left, 3, 26);
+    draw_logo(left, 23);
 
     make_gauge_row(left, 86,  "TEMP",  &lbl_temp, &bar_temp, 40, 130, COLOR_GOOD);
     make_gauge_row(left, 124, "OLEO",  &lbl_oil,  &bar_oil,  40, 150, COLOR_ACCENT);
@@ -172,7 +112,7 @@ static esp_err_t app_lvgl_main(void)
     lv_obj_align(lbl_trip, LV_ALIGN_TOP_RIGHT, -8, 192);
 
     /* ===== Painel direito: velocímetro + conta-giros ===== */
-    lv_obj_t *right = make_panel(scr, 134, 4, 182, 232);
+    lv_obj_t *right = make_panel(page, 134, 4, 182, 232);
 
     arc_speed = lv_arc_create(right);
     lv_obj_set_size(arc_speed, 150, 150);
@@ -254,14 +194,14 @@ static void set_bar_and_label(lv_obj_t *bar, lv_obj_t *lbl, float v, const char 
 {
     if (isnan(v)) {
         lv_bar_set_value(bar, lv_bar_get_min_value(bar), LV_ANIM_OFF);
-        lv_label_set_text(lbl, "--");
+        label_set(lbl, "--");
     } else {
         lv_bar_set_value(bar, (int32_t)lroundf(v), LV_ANIM_OFF);
-        lv_label_set_text_fmt(lbl, fmt, (int)lroundf(v));
+        label_set(lbl, fmt, (int)lroundf(v));
     }
 }
 
-static void dashboard_update(const telemetry_t *d, bool live, float trip_km)
+static void dashboard_update(const telemetry_t *d, bool live, const trip_t *trip)
 {
     static lv_color_t last_rpm_color;
     static bool first = true;
@@ -271,22 +211,22 @@ static void dashboard_update(const telemetry_t *d, bool live, float trip_km)
 
     if (isnan(speed)) {
         lv_arc_set_value(arc_speed, 0);
-        lv_label_set_text(lbl_speed, "--");
+        label_set(lbl_speed, "--");
     } else {
         lv_arc_set_value(arc_speed, (int32_t)lroundf(speed));
-        lv_label_set_text_fmt(lbl_speed, "%d", (int)lroundf(speed));
+        label_set(lbl_speed, "%d", (int)lroundf(speed));
     }
 
-    if (!live || d->gear < 0) lv_label_set_text(lbl_gear, "-");
-    else if (d->gear == 0)    lv_label_set_text(lbl_gear, "N");
-    else                      lv_label_set_text_fmt(lbl_gear, "%d", d->gear);
+    if (!live || d->gear < 0) label_set(lbl_gear, "-");
+    else if (d->gear == 0)    label_set(lbl_gear, "N");
+    else                      label_set(lbl_gear, "%d", d->gear);
 
     if (isnan(rpm)) {
         lv_bar_set_value(bar_rpm, 0, LV_ANIM_OFF);
-        lv_label_set_text(lbl_rpm, "--");
+        label_set(lbl_rpm, "--");
     } else {
         lv_bar_set_value(bar_rpm, (int32_t)lroundf(rpm), LV_ANIM_OFF);
-        lv_label_set_text_fmt(lbl_rpm, "%d", (int)lroundf(rpm));
+        label_set(lbl_rpm, "%d", (int)lroundf(rpm));
     }
 
     int32_t r = isnan(rpm) ? 0 : (int32_t)rpm;
@@ -302,14 +242,15 @@ static void dashboard_update(const telemetry_t *d, bool live, float trip_km)
     set_bar_and_label(bar_oil,  lbl_oil,  live ? d->oil_c     : NAN, "%d" "\xC2\xB0" "C");
 
     if (!live || isnan(d->battery_v)) {
-        lv_label_set_text(lbl_batt, "--");
+        label_set(lbl_batt, "--");
     } else {
         int dv = (int)lroundf(d->battery_v * 10.0f);
-        lv_label_set_text_fmt(lbl_batt, "%d.%d V", dv / 10, dv % 10);
+        label_set(lbl_batt, "%d.%d V", dv / 10, dv % 10);
     }
 
-    int hm = (int)(trip_km * 10.0f);
-    lv_label_set_text_fmt(lbl_trip, "%d.%d km", hm / 10, hm % 10);
+    char km[16];
+    fmt_fixed(km, sizeof(km), trip->km, 1);
+    label_set(lbl_trip, "%s km", km);
 }
 
 /* Cor da engrenagem: cinza = desconectado (ou demo), azul = procurando/conectando,
@@ -320,7 +261,7 @@ static void update_status(data_mode_t mode, bt_spp_state_t state, bool live)
     if (mode != shown) {
         shown = mode;
         bool demo = mode == DATA_MODE_DEMO;
-        lv_label_set_text(lbl_title, demo ? "DEMO" : "FORD FOCUS");
+        lv_label_set_text(lbl_title, demo ? "DEMO" : "CAMEL GARAGE");
         lv_obj_set_style_text_color(lbl_title, demo ? COLOR_WARN : COLOR_MUTED, 0);
     }
 
@@ -366,13 +307,16 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(nvs_ret);
 
-    ESP_ERROR_CHECK(telemetry_init());
+    /* Bluetooth antes da telemetria: no modo ELM327 a task de telemetria já consulta o
+     * estado do SPP ao nascer, e o mutex do bt_spp precisa existir */
     ESP_ERROR_CHECK(bt_spp_init(telemetry_feed));
+    ESP_ERROR_CHECK(telemetry_init());
     ESP_LOGI(TAG, "heap livre depois do Bluetooth: %u bytes", (unsigned)esp_get_free_heap_size());
 
     ESP_ERROR_CHECK(app_lvgl_main());
 
-    float trip_km = 0;
+    trip_t trip;
+    trip_clear(&trip);
     uint32_t last_ms = telemetry_now_ms();
     data_mode_t last_mode = telemetry_get_mode();
 
@@ -384,25 +328,37 @@ void app_main(void)
         bt_spp_get_status(&st);
 
         data_mode_t mode = telemetry_get_mode();
-        if (mode != last_mode) {   /* trocou a fonte dos dados: zera o hodômetro parcial */
-            trip_km = 0;
+        if (mode != last_mode) {   /* trocou a fonte dos dados: zera a viagem */
+            trip_clear(&trip);
             last_mode = mode;
         }
 
         uint32_t now = telemetry_now_ms();
         bool live = d.updated_ms != 0 && (now - d.updated_ms) < DATA_TIMEOUT_MS;
 
-        /* Hodômetro parcial: integra a velocidade recebida */
-        if (live && !isnan(d.speed_kmh)) trip_km += d.speed_kmh * (now - last_ms) / 3600000.0f;
+        /* Viagem: integra a velocidade recebida e guarda as máximas */
+        uint32_t dt = now - last_ms;
         last_ms = now;
+        if (live) {
+            trip.drive_ms += dt;
+            if (!isnan(d.speed_kmh)) {
+                trip.km += d.speed_kmh * dt / 3600000.0f;
+                if (isnan(trip.max_speed) || d.speed_kmh > trip.max_speed) trip.max_speed = d.speed_kmh;
+            }
+            if (!isnan(d.rpm) && (isnan(trip.max_rpm) || d.rpm > trip.max_rpm)) trip.max_rpm = d.rpm;
+            float boost = boost_bar(&d);
+            if (!isnan(boost) && (isnan(trip.max_boost_bar) || boost > trip.max_boost_bar)) trip.max_boost_bar = boost;
+        }
 
         if (lvgl_port_lock(0))
         {
-            dashboard_update(&d, live, trip_km);
+            if (ui_pages_trip_reset_requested()) trip_clear(&trip);
+            dashboard_update(&d, live, &trip);
+            ui_pages_update(&d, live, &trip);
             update_status(mode, st.state, live);
             lvgl_port_unlock();
         }
 
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(40));   /* 25 quadros/s: acompanha os dados em tempo real */
     }
 }

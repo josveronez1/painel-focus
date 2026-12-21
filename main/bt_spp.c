@@ -21,8 +21,12 @@ static const char *TAG = "bt_spp";
 /* Nome com que o painel aparece para outros dispositivos */
 #define BT_LOCAL_NAME     "Painel-Carro"
 
-/* PIN usado no pareamento "antigo" (a maioria dos ELM327 usa 1234; alguns, 0000 ou 6789) */
-#define BT_LEGACY_PIN     "1234"
+/* PINs do pareamento "antigo": a maioria dos ELM327 usa 1234; outros, 0000 ou 6789.
+ * Se o pareamento falhar, a próxima tentativa usa o PIN seguinte da lista. */
+static const char *const LEGACY_PINS[] = { "1234", "0000", "6789" };
+#define NUM_LEGACY_PINS   (sizeof(LEGACY_PINS) / sizeof(LEGACY_PINS[0]))
+static size_t s_pin_idx;
+static bool   s_pin_asked;      /* o aparelho pediu PIN nesta tentativa */
 
 /* Duração da busca: unidades de 1,28 s (8 -> ~10 s) */
 #define BT_INQUIRY_LEN    8
@@ -185,16 +189,35 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
             ESP_LOGI(TAG, "pareado com %s", param->auth_cmpl.device_name);
         } else {
             ESP_LOGW(TAG, "falha no pareamento, status %d", param->auth_cmpl.stat);
-            set_state_locked(BT_SPP_IDLE, "Falha no pareamento");
+            if (s_pin_asked) {
+                /* PIN errado (provavelmente): a próxima tentativa usa o seguinte */
+                const char *tried = LEGACY_PINS[s_pin_idx];
+                s_pin_idx = (s_pin_idx + 1) % NUM_LEGACY_PINS;
+                char msg[64];
+                snprintf(msg, sizeof(msg), "PIN %s recusado. Toque de novo (tenta %s)",
+                         tried, LEGACY_PINS[s_pin_idx]);
+                set_state_locked(BT_SPP_IDLE, msg);
+            } else {
+                /* Sem pedido de PIN: quase sempre é uma chave de pareamento antiga que o outro
+                 * lado não tem mais (ex.: o emulador trocou de firmware). Apaga a chave guardada
+                 * para a próxima tentativa parear do zero. */
+                char a[18];
+                bt_spp_addr_to_str(param->auth_cmpl.bda, a, sizeof(a));
+                ESP_LOGW(TAG, "apagando pareamento antigo de %s", a);
+                esp_bt_gap_remove_bond_device(param->auth_cmpl.bda);
+                set_state_locked(BT_SPP_IDLE, "Pareamento antigo apagado. Toque de novo");
+            }
         }
         break;
 
     case ESP_BT_GAP_PIN_REQ_EVT: {
-        /* Pareamento legado (ELM327): responde com o PIN fixo */
-        ESP_LOGI(TAG, "pedido de PIN, respondendo %s", BT_LEGACY_PIN);
+        /* Pareamento legado (ELM327): responde com o PIN da vez */
+        const char *code = LEGACY_PINS[s_pin_idx];
+        s_pin_asked = true;
+        ESP_LOGI(TAG, "pedido de PIN, respondendo %s", code);
         esp_bt_pin_code_t pin = {0};
-        size_t n = strlen(BT_LEGACY_PIN);
-        memcpy(pin, BT_LEGACY_PIN, n);
+        size_t n = strlen(code);
+        memcpy(pin, code, n);
         esp_bt_gap_pin_reply(param->pin_req.bda, true, n, pin);
         break;
     }
@@ -254,16 +277,21 @@ static void spp_cb(esp_spp_cb_event_t event, esp_spp_cb_param_t *param)
             UNLOCK();
         } else {
             ESP_LOGW(TAG, "falha ao conectar: %d", param->open.status);
-            set_state_locked(BT_SPP_IDLE, "Nao foi possivel conectar");
+            LOCK();
+            /* Se o pareamento já falhou, mantém aquela mensagem (diz qual PIN tentar) */
+            if (s_status.state == BT_SPP_CONNECTING) set_state(BT_SPP_IDLE, "Nao foi possivel conectar");
+            UNLOCK();
         }
         break;
 
     case ESP_SPP_CLOSE_EVT:
         ESP_LOGI(TAG, "conexão encerrada (pelo outro lado: %d)", param->close.async);
         LOCK();
-        bool was_connected = (s_status.state == BT_SPP_CONNECTED);
+        bt_spp_state_t prev = s_status.state;
         s_handle = 0;
-        set_state(BT_SPP_IDLE, was_connected ? "Desconectado" : "Nao foi possivel conectar");
+        if (prev == BT_SPP_CONNECTED)       set_state(BT_SPP_IDLE, "Desconectado");
+        else if (prev == BT_SPP_CONNECTING) set_state(BT_SPP_IDLE, "Nao foi possivel conectar");
+        /* já IDLE: mantém a mensagem que explicou a falha */
         UNLOCK();
         break;
 
@@ -320,7 +348,9 @@ esp_err_t bt_spp_init(bt_spp_data_cb_t on_data)
 
     esp_spp_cfg_t spp_cfg = {
         .mode = ESP_SPP_MODE_CB,
-        .enable_l2cap_ertm = true,
+        /* Modo básico do L2CAP: é o que os ELM327 e o emulador (BTstack) usam. Com ERTM
+         * ligado, o BTstack recusa a configuração e a abertura do RFCOMM falha. */
+        .enable_l2cap_ertm = false,
         .tx_buffer_size = 0,
     };
     ESP_RETURN_ON_ERROR(esp_spp_enhanced_init(&spp_cfg), TAG, "spp_init");
@@ -365,6 +395,7 @@ esp_err_t bt_spp_connect(int device_index)
         bt_spp_addr_to_str(s_peer_addr, s_status.peer_name, BT_SPP_NAME_LEN);
     }
     s_name_query_idx = -1;
+    s_pin_asked = false;
     set_state(BT_SPP_CONNECTING, "Conectando...");
     UNLOCK();
 

@@ -32,8 +32,17 @@ static const char DEFAULT_HEADER[] =
     "InCamDephaserInstr;InCamDephaser;InCamDephaserValve;TurboBlowOff;Errors;CL;BR;";
 
 /* Colunas que o painel usa */
-typedef enum { COL_SPEED, COL_REVS, COL_GEAR, COL_COOLANT, COL_OIL, COL_BATTERY, COL_COUNT } col_id_t;
-static const char *const COL_NAMES[COL_COUNT] = { "Speed", "Revs", "GearB", "Coolant", "OilTemp", "Battery" };
+typedef enum {
+    COL_SPEED, COL_REVS, COL_GEAR, COL_COOLANT, COL_OIL, COL_BATTERY,
+    COL_MAP, COL_BARO, COL_TURBO, COL_INTAKE, COL_MAF, COL_THROTTLE, COL_PEDAL,
+    COL_AMBIENT, COL_O2, COL_OIL_PRESS, COL_ADVANCE, COL_ERRORS,
+    COL_COUNT
+} col_id_t;
+static const char *const COL_NAMES[COL_COUNT] = {
+    "Speed", "Revs", "GearB", "Coolant", "OilTemp", "Battery",
+    "IntakeAirPress", "AtmosphPress", "Turbopress", "AirManifold", "AirFlow", "ThrottleAngle", "AccelPedalPos",
+    "ExternalTemp", "UpO2Volt", "OilPress", "Cyl.1Adv", "Errors",
+};
 static int s_col_index[COL_COUNT];   /* posição de cada coluna na linha, -1 = não existe */
 
 #define NVS_NAMESPACE "painel"
@@ -124,16 +133,33 @@ static void parse_data(char *line)
     d = s_data;
     xSemaphoreGive(s_lock);
 
-    /* Campos vazios mantêm o valor anterior (o log deixa colunas em branco às vezes) */
-#define READ_NUM(col, dst) \
-    if (s_col_index[col] >= 0 && s_col_index[col] < n && parse_number(trim(fields[s_col_index[col]]), &v)) { dst = v; any = true; }
+    /* Campos vazios mantêm o valor anterior (o log deixa colunas em branco às vezes).
+     * div converte a unidade do log para a do painel */
+#define READ_NUM(col, dst, div) \
+    if (s_col_index[col] >= 0 && s_col_index[col] < n && parse_number(trim(fields[s_col_index[col]]), &v)) { dst = v / (div); any = true; }
 
-    READ_NUM(COL_SPEED,   d.speed_kmh);
-    READ_NUM(COL_REVS,    d.rpm);
-    READ_NUM(COL_COOLANT, d.coolant_c);
-    READ_NUM(COL_OIL,     d.oil_c);
-    READ_NUM(COL_BATTERY, d.battery_v);
+    READ_NUM(COL_SPEED,     d.speed_kmh,    1);
+    READ_NUM(COL_REVS,      d.rpm,          1);
+    READ_NUM(COL_COOLANT,   d.coolant_c,    1);
+    READ_NUM(COL_OIL,       d.oil_c,        1);
+    READ_NUM(COL_BATTERY,   d.battery_v,    1);
+    READ_NUM(COL_INTAKE,    d.intake_c,     1);
+    READ_NUM(COL_THROTTLE,  d.throttle_pct, 1);
+    READ_NUM(COL_PEDAL,     d.pedal_pct,    1);
+    READ_NUM(COL_AMBIENT,   d.ambient_c,    1);
+    READ_NUM(COL_O2,        d.o2_mv,        1);
+    READ_NUM(COL_OIL_PRESS, d.oil_bar,      1);
+    READ_NUM(COL_ADVANCE,   d.advance_deg,  1);
+    READ_NUM(COL_MAP,       d.map_kpa,      10.0f);   /* mbar -> kPa */
+    READ_NUM(COL_BARO,      d.baro_kpa,     10.0f);
+    READ_NUM(COL_TURBO,     d.turbo_kpa,    10.0f);
+    READ_NUM(COL_MAF,       d.maf_gs,       3.6f);    /* kg/h -> g/s */
 #undef READ_NUM
+
+    if (s_col_index[COL_ERRORS] >= 0 && s_col_index[COL_ERRORS] < n) {
+        char *e = trim(fields[s_col_index[COL_ERRORS]]);
+        if (isdigit((unsigned char)*e)) d.dtc_count = atoi(e);
+    }
 
     if (s_col_index[COL_GEAR] >= 0 && s_col_index[COL_GEAR] < n) {
         char *g = trim(fields[s_col_index[COL_GEAR]]);
@@ -241,6 +267,14 @@ static void demo_step(void)
     float rpm = speed * gear_ratio[gear];
     if (rpm < 800.0f) rpm = 800.0f;
 
+    /* Acelerando (velocidade subindo) = pé no acelerador e turbo enchendo */
+    float accel = sinf(t * 0.15f);                 /* derivada da velocidade, -1..1 */
+    float pedal = accel > 0 ? 15.0f + 60.0f * accel : 3.0f;
+    float boost_bar = accel > 0 ? -0.2f + 1.3f * accel * accel : -0.65f;   /* relativo */
+    float baro = 101.3f;
+    float map = baro + boost_bar * 100.0f;
+    float load = 20.0f + 0.7f * pedal;
+
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_data.speed_kmh = speed;
     s_data.rpm       = rpm;
@@ -248,6 +282,19 @@ static void demo_step(void)
     s_data.coolant_c = 92.0f - 70.0f * expf(-t / 60.0f);   /* motor esquentando até 92 °C */
     s_data.oil_c     = 95.0f - 75.0f * expf(-t / 90.0f);   /* óleo esquenta mais devagar */
     s_data.battery_v = 14.1f + 0.1f * sinf(t * 0.7f);
+    s_data.map_kpa      = map;
+    s_data.baro_kpa     = baro;
+    s_data.turbo_kpa    = map > baro ? map + 8.0f : baro + 2.0f;
+    s_data.intake_c     = 28.0f + 12.0f * (boost_bar > 0 ? boost_bar : 0);
+    s_data.maf_gs       = rpm * (map / baro) * 0.012f;
+    s_data.throttle_pct = accel > 0 ? 10.0f + 0.9f * pedal : 4.0f;
+    s_data.pedal_pct    = pedal;
+    s_data.load_pct     = load;
+    s_data.ambient_c    = 24.0f;
+    s_data.o2_mv        = 450.0f + 350.0f * sinf(t * 6.0f);   /* sonda oscilando em malha fechada */
+    s_data.oil_bar      = 1.0f + rpm / 1500.0f;
+    s_data.advance_deg  = 30.0f - 0.25f * load;
+    s_data.dtc_count    = 0;
     s_data.updated_ms = telemetry_now_ms();
     s_data.lines_ok++;
     strlcpy(s_data.status, "Dados ficticios", sizeof(s_data.status));
@@ -306,7 +353,22 @@ static void elm_publish(const elm327_values_t *v)
     if (!isnan(v->rpm))       { s_data.rpm       = v->rpm;       any = true; }
     if (!isnan(v->coolant_c)) { s_data.coolant_c = v->coolant_c; any = true; }
     if (!isnan(v->oil_c))     { s_data.oil_c     = v->oil_c;     any = true; }
-    if (!isnan(v->battery_v)) { s_data.battery_v = v->battery_v; any = true; }
+#define TAKE(f) if (!isnan(v->f)) { s_data.f = v->f; any = true; }
+    TAKE(map_kpa)
+    TAKE(baro_kpa)
+    TAKE(intake_c)
+    TAKE(maf_gs)
+    TAKE(throttle_pct)
+    TAKE(pedal_pct)
+    TAKE(load_pct)
+    TAKE(ambient_c)
+    TAKE(o2_mv)
+    TAKE(advance_deg)
+#undef TAKE
+    if (v->dtc_count >= 0) s_data.dtc_count = v->dtc_count;
+    /* A tensão é medida pelo próprio ELM327, não pelo carro: sozinha não conta como
+     * "dado chegando" (senão o painel mostraria valores velhos com o motor desligado) */
+    if (!isnan(v->battery_v)) s_data.battery_v = v->battery_v;
     s_data.gear = -1;   /* OBD-II padrão não informa a marcha */
     if (any) s_data.updated_ms = telemetry_now_ms();
     s_data.lines_ok++;
@@ -394,7 +456,11 @@ void telemetry_reset(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     memset(&s_data, 0, sizeof(s_data));
     s_data.speed_kmh = s_data.rpm = s_data.coolant_c = s_data.oil_c = s_data.battery_v = NAN;
+    s_data.map_kpa = s_data.baro_kpa = s_data.turbo_kpa = s_data.intake_c = s_data.maf_gs = NAN;
+    s_data.throttle_pct = s_data.pedal_pct = s_data.load_pct = s_data.ambient_c = NAN;
+    s_data.o2_mv = s_data.oil_bar = s_data.advance_deg = NAN;
     s_data.gear = -1;
+    s_data.dtc_count = -1;
     xSemaphoreGive(s_lock);
     /* O buffer de recepção é esvaziado pela própria task (xStreamBufferReset falha
      * se a task estiver esperando nele) */

@@ -2,7 +2,9 @@
 
 /*
  * Conversa com um adaptador ELM327 (OBD-II): inicializa com comandos AT e depois
- * pergunta os PIDs em ciclo (velocidade, rotação, temperaturas, tensão).
+ * pergunta os PIDs em ciclo. Velocidade e rotação a cada rodada; admissão (pressão,
+ * borboleta, fluxo de ar, carga) a cada poucas rodadas; temperaturas, sonda, avanço,
+ * falhas e tensão de vez em quando.
  *
  * Não depende do Bluetooth: quem chama fornece as funções de envio e leitura,
  * o que permite testar este código fora da placa.
@@ -19,6 +21,17 @@ typedef struct {
     float coolant_c;
     float oil_c;
     float battery_v;
+    float map_kpa;
+    float baro_kpa;
+    float intake_c;
+    float maf_gs;
+    float throttle_pct;
+    float pedal_pct;
+    float load_pct;
+    float ambient_c;
+    float o2_mv;
+    float advance_deg;
+    int   dtc_count;    /* -1 = não lido nesta rodada */
 } elm327_values_t;
 
 typedef struct {
